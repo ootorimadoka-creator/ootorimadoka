@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><title>簡易マネキン配置</title>
+<meta name="claude:search" content="円筒で組んだ簡易3Dマネキンを複数体配置し、身長や肩幅など体格を一体ずつ調整できるツール。指は1本ずつ独立して曲げられ、関節が人体の可動域を超えると警告が出る。画像から体格とポーズを推定でき、体格を名前を付けて保存でき、体は床にめり込まない。全身を前後左右に傾けて座りや寝そべりのポーズも作れる。胸と腰は別々の楕円体で、背骨の針金でつながる。ポーズ人形、デッサン人形、ポージングツールに近い。">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#eceae4;--fg:#1f2326;--pn:#fbfaf7;--bd:#cfcbc0;--wn:#b3261e;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#17191c;--fg:#e6e4de;--pn:#202327;--bd:#3a3e44;--wn:#d9534a}}
+:root[data-theme="dark"]{--bg:#17191c;--fg:#e6e4de;--pn:#202327;--bd:#3a3e44;--wn:#d9534a}
+html,body{height:100%;margin:0}
+body{display:flex;flex-direction:column;background:var(--bg);color:var(--fg);font:14px/1.4 system-ui,"Hiragino Sans","Noto Sans JP",sans-serif}
+#cv{position:relative;flex:0 0 46%;min-height:0;overflow:hidden}
+#warn{position:absolute;left:8px;right:8px;top:8px;background:var(--wn);color:#fff;padding:6px 10px;border-radius:8px;font-size:12px;display:none;max-height:45%;overflow:auto}
+#ui{flex:1;overflow:auto;padding:10px 12px 16px;background:var(--pn);border-top:1px solid var(--bd)}
+label{display:block;margin:4px 0}
+label span{display:flex;justify-content:space-between;font-size:12px}
+input[type=range]{width:100%}
+.r{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}
+button,select{font:inherit;padding:6px 10px;border:1px solid var(--bd);border-radius:8px;background:var(--bg);color:var(--fg)}
+h4{margin:12px 0 2px;font-size:13px}
+.ch{padding-left:10px;border-left:2px solid var(--bd);margin:2px 0 4px 4px}details>summary{cursor:pointer;padding:6px 2px;font-weight:600}details details>summary{font-weight:500}
+</style></head><body>
+<div id="cv"><div id="warn"></div></div>
+<div id="ui">
+ <div class="r"><select id="fs"></select><button id="add">追加</button><button id="del">削除</button><button id="rst">ポーズ初期化</button></div>
+ <div id="ai" class="r"></div><div id="body"></div>
+ 
+ <div class="r"><button id="fist">両手を握る</button><button id="open">両手を開く</button><button id="ml">左→右にコピー</button><button id="mr">右→左にコピー</button><button id="ms">左右反転</button></div>
+ 
+ 
+ 
+ 
+</div>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+const $=s=>document.querySelector(s),D=Math.PI/180;
+const JP={spine:'体幹',neck:'首',shoulder:'肩',elbow:'肘',wrist:'手首',hip:'股関節',knee:'膝',ankle:'足首',thumb:'親指',index:'人差し指',middle:'中指',ring:'薬指',pinky:'小指'};
+// 可動域 [x,y,z] の [min,max] 度。右側は y,z を左右反転して同じ値で扱う
+const LIM={spine:[[-25,30],[-25,25],[-20,20]],neck:[[-45,45],[-70,70],[-40,40]],
+shoulder:[[-180,60],[-90,90],[-30,180]],elbow:[[-145,0],[-90,90],[-5,5]],wrist:[[-80,70],[-10,10],[-25,35]],
+hip:[[-120,30],[-45,45],[-30,45]],knee:[[0,140],[-5,5],[-5,5]],ankle:[[-20,50],[-25,25],[-20,20]],
+f1:[[-90,20],[0,0],[-20,20]],f2:[[-110,0],[0,0],[0,0]],f3:[[-80,0],[0,0],[0,0]],
+t1:[[-60,20],[-30,30],[-45,45]],t2:[[-60,0],[0,0],[0,0]],t3:[[-80,0],[0,0],[0,0]]};
+const FING=[['thumb',.045,[.035,.028,.024]],['index',.03,[.04,.025,.02]],['middle',.01,[.045,.028,.02]],['ring',-.01,[.04,.025,.02]],['pinky',-.03,[.03,.02,.018]]];
+const key=n=>{const b=n.replace(/^[LR]_/,''),m=b.match(/^(thumb|index|middle|ring|pinky)(\d)$/);if(/^spine/.test(b))return'spine';return m?(m[1]=='thumb'?'t':'f')+m[2]:b};
+const label=n=>{const b=n.replace(/^[LR]_/,''),m=b.match(/^(\D+)(\d)$/);return(/^L_/.test(n)?'左':/^R_/.test(n)?'右':'')+(m?JP[m[1]]+m[2]:JP[b])};
+const JOINTS=['spine1','spine2','spine3','neck'];for(const s of['L','R']){for(const b of['shoulder','elbow','wrist','hip','knee','ankle'])JOINTS.push(s+'_'+b);for(const[f]of FING)for(let k=1;k<4;k++)JOINTS.push(s+'_'+f+k)}
+
+const cv=$('#cv'),scene=new THREE.Scene(),cam=new THREE.PerspectiveCamera(45,1,.05,100),rd=new THREE.WebGLRenderer({antialias:true});
+cv.prepend(rd.domElement);cam.position.set(0,1.4,4.2);
+const oc=new THREE.OrbitControls(cam,rd.domElement);oc.target.set(0,.9,0);oc.update();
+scene.add(new THREE.HemisphereLight(0xffffff,0x555566,.9));const dl=new THREE.DirectionalLight(0xffffff,.8);dl.position.set(3,5,4);scene.add(dl);
+const grid=new THREE.GridHelper(10,20,0x888888,0xaaaaaa);scene.add(grid);
+const bgc=()=>rd.setClearColor(getComputedStyle(document.documentElement).getPropertyValue('--bg').trim());bgc();
+matchMedia('(prefers-color-scheme:dark)').addEventListener('change',bgc);
+new ResizeObserver(()=>{rd.setSize(cv.clientWidth,cv.clientHeight);cam.aspect=cv.clientWidth/cv.clientHeight;cam.updateProjectionMatrix()}).observe(cv);
+rd.setPixelRatio(Math.min(devicePixelRatio,2));
+(function t(){requestAnimationFrame(t);rd.render(scene,cam)})();
+
+const COLS=[0xd9a066,0x7fb2d9,0xa8d98a,0xd98aa8,0xb59ad9],figs=[];let cur=0;
+function build(f){
+ if(f.R){scene.remove(f.R);f.R.traverse(o=>{o.geometry&&o.geometry.dispose();o.material&&o.material.dispose()})}
+ const p=f.p,{sh,tr,al,ll,th,hs}=p;f.j={};const R=f.R=new THREE.Group();R.scale.setScalar(p.h/170);
+ const cyl=(g,len,r,o={})=>{const m=new THREE.MeshStandardMaterial({color:f.col}),c=new THREE.Mesh(new THREE.CylinderGeometry(r,r,len,14),m);c.position.y=o.up?len/2:-len/2;c.scale.set(o.sx||1,1,o.sz||1);g.add(c);g.userData.mat=m;return c};
+ const J=(par,name,pos,side)=>{const g=new THREE.Group();g.position.set(...pos);g.userData={side};par.add(g);f.j[name]=g;return g};
+ const pel=new THREE.Group();pel.position.y=.14+.85*ll;R.add(pel);f.pel=pel;const ell=(g,rx,ry,rz,y)=>{const m=new THREE.Mesh(new THREE.SphereGeometry(1,18,14),new THREE.MeshStandardMaterial({color:f.col}));m.scale.set(rx,ry,rz);m.position.y=y;g.add(m)};ell(pel,.15*sh,.09,.1*tr,0);
+ const s1=J(pel,'spine1',[0,.08,0],1);cyl(s1,.06,.012,{up:1});const s2=J(s1,'spine2',[0,.06,0],1);cyl(s2,.06,.012,{up:1});const sp=J(s2,'spine3',[0,.06,0],1);cyl(sp,.06,.012,{up:1});ell(sp,.17*sh,.15,.11*tr,.23);
+ const nk=J(sp,'neck',[0,.38,0],1);cyl(nk,.09,.04,{up:1});const hd=cyl(nk,.22,.085,{up:1,sx:.9});hd.position.y=.2;
+ for(const[sd,s]of[['L',1],['R',-1]]){
+  const sj=J(sp,sd+'_shoulder',[s*.19*sh,.33,0],s);cyl(sj,.3*al,.04*th);
+  const ej=J(sj,sd+'_elbow',[0,-.3*al,0],s);cyl(ej,.26*al,.033*th);
+  const wj=J(ej,sd+'_wrist',[0,-.26*al,0],s);cyl(wj,.09*hs,.04*hs,{sz:.4}).position.y=-.045*hs;
+  for(const[fn,ox,ls]of FING){let par=wj,pos=[s*ox*hs,fn=='thumb'?-.02*hs:-.09*hs,0];
+   for(let k=0;k<3;k++){const fj=J(par,sd+'_'+fn+(k+1),pos,s),L=ls[k]*hs;cyl(fj,L,.009*hs);par=fj;pos=[0,-L,0]}}
+  const hj=J(pel,sd+'_hip',[s*.09*sh,-.06,0],s);cyl(hj,.43*ll,.06*th);
+  const kj=J(hj,sd+'_knee',[0,-.43*ll,0],s);cyl(kj,.42*ll,.045*th);
+  const aj=J(kj,sd+'_ankle',[0,-.42*ll,0],s),m=new THREE.MeshStandardMaterial({color:f.col}),ft=new THREE.Mesh(new THREE.CylinderGeometry(.04*th,.04*th,.24,12),m);
+  ft.rotation.x=Math.PI/2;ft.position.set(0,-.04,.06);aj.add(ft);aj.userData.mat=m}
+ scene.add(R);pose(f);
+}
+function pose(f){
+ f.bad={};
+ for(const n in f.j){const g=f.j[n],v=f.pose[n]||[0,0,0],s=g.userData.side;g.rotation.set(v[0]*D,v[1]*D*s,v[2]*D*s);
+  const lm=LIM[key(n)],msg=[];
+  v.forEach((a,i)=>{const[lo,hi]=lm[i];if(a<lo-2||a>hi+2)msg.push(`${'XYZ'[i]}軸 ${Math.round(a)}°（許容 ${lo}〜${hi}°）`)});
+  if(msg.length)f.bad[n]=msg;
+  if(g.userData.mat)g.userData.mat.color.set(msg.length?0xd32f2f:f.col)}
+ f.R.position.set(f.x,f.y||0,f.z);f.pel.rotation.set((f.px||0)*D,0,(f.pz||0)*D);f.R.rotation.y=f.yaw*D;floor(f);warn();
+}
+function warn(){
+ const out=[];figs.forEach((f,i)=>{for(const n in f.bad)out.push(`人物${i+1} ${label(n)}：${f.bad[n].join('、')}`)});
+ const w=$('#warn');w.style.display=out.length?'block':'none';
+ w.innerHTML='⚠ 不自然な関節角度<br>'+out.slice(0,8).join('<br>')+(out.length>8?`<br>ほか${out.length-8}件`:'');
+}
+const sl=(lab,min,max,step,val,fn,ex='')=>{const d=document.createElement('label'),fx=v=>(+v).toFixed(step<1?2:0);
+ d.innerHTML=`<span>${lab}<b>${fx(val)}</b></span>${ex?`<span style="opacity:.65">${ex}</span>`:''}<input type=range min=${min} max=${max} step=${step} value=${val}>`;
+ const i=d.querySelector('input'),b=d.querySelector('b');i.oninput=()=>{b.textContent=fx(i.value);fn(+i.value)};return d};
+const BD=[['h','身長 cm',120,220,1],['sh','肩幅',.7,1.5,.01],['tr','胴の太さ',.6,1.6,.01],['al','腕の長さ',.7,1.4,.01],['ll','脚の長さ',.7,1.4,.01],['th','手足の太さ',.6,1.6,.01],['hs','手の大きさ',.6,1.6,.01]],
+ PS=[['x','X位置',-4,4,.05],['z','Z位置',-4,4,.05],['y','高さ',-1,1.5,.05],['yaw','向き °',-180,180,1],['px','前後に傾ける °',-180,180,1],['pz','左右に傾ける °',-180,180,1]];
+const OPEN=new Set(),AX=['X軸','Y軸','Z軸'],FA=['曲げ','ひねり','開き'],KN=['付け根','第二関節','第一関節'],SD={L:'左',R:'右'};
+document.addEventListener('toggle',e=>{const k=e.target.dataset&&e.target.dataset.k;if(k)e.target.open?OPEN.add(k):OPEN.delete(k)},true);
+function grp(par,path,title,fill){const d=document.createElement('details'),s=document.createElement('summary'),c=document.createElement('div');d.dataset.k=path;d.open=OPEN.has(path);s.textContent=title;c.className='ch';d.append(s,c);fill(c);par.append(d)}
+function leaf(par,path,title,f,n,lab){grp(par,path,title,c=>{
+ const v=f.pose[n]||(f.pose[n]=[0,0,0]),lm=LIM[key(n)],fin=/(thumb|index|middle|ring|pinky)\d$/.test(n);
+ [0,2,1].forEach(i=>{if(lm[i][1]-lm[i][0]>0)c.append(sl(`${lab} ${(fin?FA:AX)[i]} °`,fin?-130:-180,fin?50:180,1,v[i],a=>{v[i]=a;pose(f)},`許容 ${lm[i][0]}〜${lm[i][1]}°`))})})}
+function ui(){
+ const f=figs[cur];$('#fs').innerHTML=figs.map((_,i)=>`<option value=${i}>人物${i+1}</option>`).join('');$('#fs').value=cur;
+ const b=$('#body');b.innerHTML='';
+ grp(b,'bd','体格',c=>{BD.forEach(([k,l,a,z,s])=>c.append(sl(l,a,z,s,f.p[k],v=>{f.p[k]=v;build(f)})));
+  const cl=document.createElement('label');cl.innerHTML='<span>色</span><input type=color>';const ci=cl.querySelector('input');
+  ci.value=typeof f.col=='number'?'#'+f.col.toString(16).padStart(6,'0'):f.col;ci.oninput=()=>{f.col=ci.value;build(f)};c.append(cl);presets(c,f)});
+ grp(b,'ps','ポーズ',P=>{
+  grp(P,'ps.all','全体の位置・向き・傾き',c=>PS.forEach(([k,l,a,z,s])=>c.append(sl(l,a,z,s,f[k]||0,v=>{f[k]=v;pose(f)}))));
+  grp(P,'ps.sp','胴・首',S=>['spine1','spine2','spine3','neck'].forEach(n=>leaf(S,'ps.'+n,label(n),f,n,label(n))));
+  for(const s of['L','R'])grp(P,'ps.'+s,SD[s]+'側',S=>{const p='ps.'+s+'.';
+   grp(S,p+'arm','腕',A=>[['shoulder','上腕'],['elbow','前腕'],['wrist','手首']].forEach(([n,t])=>leaf(A,p+n,t,f,s+'_'+n,SD[s]+t)));
+   grp(S,p+'hand','手',H=>FING.forEach(([fn])=>grp(H,p+fn,JP[fn],F=>{for(let k=1;k<4;k++)leaf(F,p+fn+k,KN[k-1],f,s+'_'+fn+k,SD[s]+JP[fn]+KN[k-1])})));
+   grp(S,p+'leg','脚',L=>[['hip','太もも'],['knee','膝'],['ankle','足首']].forEach(([n,t])=>leaf(L,p+n,t,f,s+'_'+n,SD[s]+t)));
+  })})
+}
+function floor(f){
+ f.R.position.y=f.y||0;f.R.updateMatrixWorld(true);let m=1e9;const v=new THREE.Vector3();
+ f.R.traverse(o=>{if(!o.isMesh)return;const a=o.geometry.attributes.position;for(let i=0;i<a.count;i++){v.fromBufferAttribute(a,i).applyMatrix4(o.matrixWorld);if(v.y<m)m=v.y}});
+ if(m<0)f.R.position.y-=m;
+}
+function mir(m){
+ const f=figs[cur],P=f.pose,g=n=>(P[n]||[0,0,0]).slice(),L={},R={},ns=JOINTS.filter(n=>/^L_/.test(n));
+ ns.forEach(n=>{L[n]=g(n);R[n]=g('R_'+n.slice(2))});
+ ns.forEach(n=>{const r='R_'+n.slice(2);if(m!='r2l')P[r]=L[n].slice();if(m!='l2r')P[n]=R[n].slice()});
+ if(m=='swap'){['spine1','spine2','spine3','neck'].forEach(n=>{const v=g(n);P[n]=[v[0],-v[1],-v[2]]});f.pz=-(f.pz||0)}
+ pose(f);ui();
+}
+const PK='mannequin-body',bt=t=>{const b=document.createElement('button');b.textContent=t;return b};
+const ld=()=>{try{return JSON.parse(localStorage.getItem(PK))||{}}catch(e){return{}}};
+const sv=o=>{try{localStorage.setItem(PK,JSON.stringify(o));return true}catch(e){return false}};
+function presets(c,f){
+ const nm=document.createElement('input'),sel=document.createElement('select'),msg=document.createElement('div'),r1=document.createElement('div'),r2=document.createElement('div'),b1=bt('保存'),b2=bt('読み込み'),b3=bt('削除');
+ nm.placeholder='体格の名前';nm.style.flex='1';r1.className=r2.className='r';msg.style.cssText='font-size:12px;opacity:.7';
+ const fl=()=>sel.replaceChildren(...Object.keys(ld()).map(k=>{const o=document.createElement('option');o.textContent=k;return o}));
+ b1.onclick=()=>{const k=nm.value.trim();if(!k)return;const o=ld();o[k]={p:{...f.p},col:f.col};msg.textContent=sv(o)?`「${k}」を保存しました（このブラウザ内）`:'保存できませんでした';fl();sel.value=k};
+ b2.onclick=()=>{const o=ld()[sel.value];if(!o)return;f.p={...f.p,...o.p};f.col=o.col;build(f);ui()};
+ b3.onclick=()=>{const o=ld();delete o[sel.value];sv(o);fl()};
+ fl();r1.append(nm,b1);r2.append(sel,b2,b3);c.append(r1,r2,msg);
+}
+const AIP=()=>`添付画像の人物（複数なら最も目立つ1人。棒人間やラフ画でも可）の体格とポーズを、3Dマネキン用の数値に変換してください。出力はJSONのみ（説明文・コードブロックは不要）。
+形式: {"body":{"h":身長cm,"sh":肩幅,"tr":胴の太さ,"al":腕の長さ,"ll":脚の長さ,"th":手足の太さ,"hs":手の大きさ},"tilt":{"px":前後傾き,"pz":左右傾き},"pose":{"関節名":[x,y,z],...}}
+body: sh,tr,al,ll,th,hs は標準=1.0（範囲0.6〜1.5）、h は120〜220。頭身・肩幅・脚の長さなどの比率を画像から読み取る。子供や小柄なら h を下げる。
+基準姿勢は気をつけ（腕と脚は真下、手のひらは前、足先は前）。角度は度。左右は人物自身の左右。
+軸: x=前後の曲げ。肩・股関節は前へ上げるほど負、肘・手首（手のひら側）・指は曲げるほど負、膝は曲げるほど正、足首は爪先を下げるほど正、体幹と首は前へ曲げるほど正。z=開き（左右とも外へ開くほど正で、左右同じ符号で鏡対称）。y=ひねり。
+tilt: 骨盤を中心にした全身の傾き（度）。px=前傾が正、pz=人物の右側へ倒れるのが正。座る・寝るポーズでは大きな値になる。足が床に着くよう高さは自動調整される。
+関節名: ${JOINTS.join(',')}（L_/R_ は左右。指は thumb/index/middle/ring/pinky の後ろに 1=付け根, 2=第二関節, 3=第一関節）。
+可動域[min,max]（x,y,z の順）: ${JSON.stringify(LIM)}。キーは関節の種類で、spine は spine1〜3 それぞれ、f1〜f3 は親指以外の指の関節番号、t1〜t3 は親指。範囲を超えないこと。
+見えない関節や基準姿勢のままの関節は省略してよい。手指が見えるなら曲げも推定する。`;
+function aiApply(d){
+ const f=figs[cur],cl=(v,a,b)=>Math.min(b,Math.max(a,+v)),b=d.body||{},t=d.tilt||{},src=d.pose||{},P={};
+ BD.forEach(([k,l,a,z])=>{if(isFinite(b[k]))f.p[k]=cl(b[k],a,z)});
+ f.px=isFinite(t.px)?cl(t.px,-180,180):0;f.pz=isFinite(t.pz)?cl(t.pz,-180,180):0;f.y=0;
+ for(const n of JOINTS){const v=src[n];if(!Array.isArray(v))continue;const lm=LIM[key(n)];P[n]=[0,1,2].map(i=>Math.round(cl(isFinite(v[i])?v[i]:0,lm[i][0],lm[i][1])))}
+ f.pose=P;build(f);ui();
+}
+async function aiInit(){
+ let sample=null;try{sample=await claude.use('sample')}catch(e){}
+ if(!sample)return;let lim=null;try{lim=await sample.limits()}catch(e){}
+ if(!lim||!lim.images)return;
+ const inp=document.createElement('input'),b1=bt('画像から体格とポーズを作る'),msg=document.createElement('div');
+ inp.type='file';inp.accept=lim.images.mediaTypes.join(',');inp.hidden=true;msg.style.cssText='font-size:12px;opacity:.75;flex-basis:100%';
+ b1.onclick=()=>inp.click();
+ inp.onchange=async()=>{const file=inp.files[0];inp.value='';if(!file)return;
+  b1.disabled=true;msg.textContent='画像を読み取り中…（数十秒かかることがあります）';
+  try{aiApply(await sample.json(AIP(),{images:[file],cache:false}));msg.textContent='選択中の人物に反映しました。細かい部分は手で直してください。'}
+  catch(e){msg.textContent=({image_rejected:'この画像は使えません。別の画像を試してください。',not_granted:'Claudeの利用が許可されませんでした。',rate_limited:'しばらくしてからもう一度お試しください。',invalid_json:'うまく読み取れませんでした。もう一度試してください。'})[e.code]||'読み取りに失敗しました。もう一度試してください。'}
+  b1.disabled=false};
+ $('#ai').append(b1,inp,msg);
+}
+function add(){
+ const n=figs.length,f={p:{h:170,sh:1,tr:1,al:1,ll:1,th:1,hs:1},x:(n%2?1:-1)*Math.ceil(n/2)*.9,z:0,yaw:0,col:COLS[n%COLS.length],pose:{L_shoulder:[0,0,8],R_shoulder:[0,0,8]}};
+ figs.push(f);cur=n;build(f);ui();
+}
+$('#fs').onchange=e=>{cur=+e.target.value;ui()};
+$('#add').onclick=()=>{if(figs.length<5)add()};
+$('#del').onclick=()=>{if(figs.length<2)return;const f=figs.splice(cur,1)[0];scene.remove(f.R);cur=0;warn();ui()};
+$('#rst').onclick=()=>{const f=figs[cur];f.pose={L_shoulder:[0,0,8],R_shoulder:[0,0,8]};f.px=f.pz=f.y=0;pose(f);ui()};
+const grip=c=>{const f=figs[cur];for(const n of JOINTS){if(!/_(thumb|index|middle|ring|pinky)\d$/.test(n))continue;const v=f.pose[n]||(f.pose[n]=[0,0,0]);v[0]=c?Math.round(LIM[key(n)][0][0]*.85):0}pose(f);ui()};
+$('#fist').onclick=()=>grip(1);$('#open').onclick=()=>grip(0);$('#ml').onclick=()=>mir('l2r');$('#mr').onclick=()=>mir('r2l');$('#ms').onclick=()=>mir('swap');
+add();aiInit();
+</script></body></html>
